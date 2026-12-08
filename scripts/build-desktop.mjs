@@ -11,18 +11,15 @@ fs.mkdirSync(desktopAppDir, { recursive: true });
 console.log('1/2 Building React frontend (dist/)...');
 execSync('npm run build', { stdio: 'inherit', cwd: rootDir });
 
-console.log('2/2 Bundling Express + FFmpeg backend (desktop/app/server.mjs)...');
+console.log('2/2 Bundling Express + FFmpeg backend (desktop/app/server.cjs)...');
 await build({
   entryPoints: [path.resolve(rootDir, 'server.ts')],
   bundle: true,
   platform: 'node',
   target: 'node20',
-  format: 'esm',
-  outfile: path.resolve(desktopAppDir, 'server.mjs'),
+  format: 'cjs',
+  outfile: path.resolve(desktopAppDir, 'server.cjs'),
   external: ['vite'],
-  banner: {
-    js: `import { createRequire as __createRequire } from 'module'; const require = __createRequire(import.meta.url);`,
-  },
 });
 
-console.log('Desktop bundle ready in desktop/app/server.mjs and dist/.');
+console.log('Desktop bundle ready in desktop/app/server.cjs and dist/.');

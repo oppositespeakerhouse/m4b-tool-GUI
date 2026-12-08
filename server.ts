@@ -359,7 +359,7 @@ function emitJobUpdate(jobId: string, logLine?: string) {
 }
 
 // Clean up stale workspaces older than 3 hours
-setInterval(() => {
+const cleanupTimer = setInterval(() => {
   try {
     const now = Date.now();
     for (const entry of fs.readdirSync(WORKSPACE_ROOT)) {
@@ -373,6 +373,7 @@ setInterval(() => {
     // ignore cleanup errors
   }
 }, 30 * 60 * 1000);
+cleanupTimer.unref();
 
 async function detectCapabilities(): Promise<ServerCapabilities> {
   const [ffVer, ffprobeVer, m4bWhich, encodersRes] = await Promise.all([

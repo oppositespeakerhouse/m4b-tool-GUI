@@ -1,9 +1,9 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, dialog, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
-const { pathToFileURL } = require('url');
 
 let httpServer = null;
+let mainWindow = null;
 
 function resolvePackagedPaths() {
   const isPackaged = app.isPackaged;
@@ -32,8 +32,8 @@ function resolvePackagedPaths() {
   const bundledFfprobe = path.join(binDir, `ffprobe${exeSuffix}`);
 
   const serverEntry = isPackaged
-    ? path.join(resourcesRoot, 'app', 'server.mjs')
-    : path.join(__dirname, 'app', 'server.mjs');
+    ? path.join(resourcesRoot, 'app', 'server.cjs')
+    : path.join(__dirname, 'app', 'server.cjs');
 
   return {
     distDir,
@@ -44,8 +44,56 @@ function resolvePackagedPaths() {
   };
 }
 
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 async function createMainWindow() {
   const paths = resolvePackagedPaths();
+
+  const win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1024,
+    minHeight: 700,
+    show: true,
+    title: 'm4b-tool Studio',
+    autoHideMenuBar: true,
+    backgroundColor: '#f8fafc',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow = win;
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  await win.loadURL(
+    'data:text/html;charset=utf-8,' +
+      encodeURIComponent(
+        '<!doctype html><html><body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;color:#0f172a;font-family:system-ui,sans-serif;font-size:14px;">Starting m4b-tool Studio...</body></html>'
+      )
+  );
+
+  if (!fs.existsSync(paths.serverEntry)) {
+    throw new Error(`Missing bundled server at ${paths.serverEntry}`);
+  }
 
   process.env.NODE_ENV = 'production';
   process.env.NO_AUTO_START = '1';
@@ -60,7 +108,7 @@ async function createMainWindow() {
     process.env.FFPROBE_PATH = paths.bundledFfprobe;
   }
 
-  const serverMod = await import(pathToFileURL(paths.serverEntry).href);
+  const serverMod = require(paths.serverEntry);
   const started = await serverMod.startServer({
     port: 0,
     host: '127.0.0.1',
@@ -68,46 +116,31 @@ async function createMainWindow() {
   });
   httpServer = started.server;
 
-  const appUrl = `http://127.0.0.1:${started.port}`;
-
-  const win = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 700,
-    title: 'm4b-tool Studio',
-    autoHideMenuBar: true,
-    backgroundColor: '#f8fafc',
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
-      shell.openExternal(url);
-    }
-    return { action: 'deny' };
-  });
-
-  await win.loadURL(appUrl);
+  await win.loadURL(`http://127.0.0.1:${started.port}`);
+  win.show();
+  win.focus();
 }
 
 app.whenReady().then(() => {
+  if (!gotLock) return;
   createMainWindow().catch((err) => {
-    console.error('Failed to launch m4b-tool Studio desktop:', err);
-    app.quit();
+    const message = err && (err.stack || err.message) ? String(err.stack || err.message) : String(err);
+    dialog.showErrorBox('m4b-tool Studio Failed to Start', message);
+    app.exit(1);
   });
 });
 
 app.on('window-all-closed', () => {
   if (httpServer) {
-    httpServer.close();
+    try {
+      httpServer.close();
+    } catch {
+      // ignore close errors
+    }
     httpServer = null;
   }
   if (process.platform !== 'darwin') {
     app.quit();
+    setTimeout(() => app.exit(0), 400).unref();
   }
 });
