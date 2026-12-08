@@ -15,7 +15,7 @@ export const BUILT_IN_PRESETS: CliPreset[] = [
       audioSampleRate: '44100',
       audioProfile: 'aac_lc',
       jobs: 4,
-      useFilenamesAsChapters: false,
+      useFilenamesAsChapters: true,
       noConversion: false,
       fixMimeType: true,
       skipCover: false,

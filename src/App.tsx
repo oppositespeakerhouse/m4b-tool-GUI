@@ -78,7 +78,7 @@ export default function App() {
     audioSampleRate: '44100',
     audioProfile: 'aac_lc',
     jobs: 4,
-    useFilenamesAsChapters: false,
+    useFilenamesAsChapters: true,
     noConversion: false,
     fixMimeType: true,
     skipCover: false,
@@ -646,13 +646,39 @@ export default function App() {
               }}
               onChangeMergeOptions={(patch) => {
                 if (patch.outputFile !== undefined) {
+                  if (patch.outputFile.trim() === '') {
+                    setIsMergeOutputCustom(false);
+                    setMergeOptions((prev) => ({ ...prev, outputFile: defaultM4bOutputPath }));
+                    return;
+                  }
                   setIsMergeOutputCustom(patch.outputFile !== defaultM4bOutputPath);
                 }
                 setMergeOptions((prev) => ({ ...prev, ...patch }));
               }}
-              onChangeMetadata={(patch) =>
-                setMetadata((prev) => ({ ...prev, ...patch }))
-              }
+              onChangeMetadata={(patch) => {
+                setMetadata((prev) => {
+                  const next = { ...prev, ...patch };
+                  if (next.tagMapping !== 'manual' && patch.name !== undefined) {
+                    next.album = patch.name;
+                  }
+                  const nextDefaultPath = formatDefaultOutputPath(next, '.m4b');
+                  if (!isMergeOutputCustom) {
+                    setMergeOptions((prevOpts) =>
+                      prevOpts.outputFile === nextDefaultPath
+                        ? prevOpts
+                        : { ...prevOpts, outputFile: nextDefaultPath }
+                    );
+                  }
+                  if (!isChaptersOutputCustom) {
+                    setChaptersOptions((prevOpts) =>
+                      prevOpts.outputFile === nextDefaultPath
+                        ? prevOpts
+                        : { ...prevOpts, outputFile: nextDefaultPath }
+                    );
+                  }
+                  return next;
+                });
+              }}
               onUpdateTrackChapterTitle={handleUpdateTrackChapterTitle}
               onUploadCover={handleUploadCover}
               onClearCover={() => {

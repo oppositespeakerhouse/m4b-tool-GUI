@@ -295,10 +295,14 @@ function resolveServerCreditTags(metadata: MetadataFields): {
 
 function buildFfmetadataContent(metadata: MetadataFields, chapters: ChapterItem[]): string {
   const credits = resolveServerCreditTags(metadata);
+  const effectiveAlbum =
+    metadata.tagMapping === 'manual'
+      ? metadata.album || metadata.name
+      : metadata.name || metadata.album;
   const lines: string[] = [';FFMETADATA1'];
   if (metadata.name) lines.push(`title=${escapeFfmetadata(metadata.name)}`);
   if (credits.artist) lines.push(`artist=${escapeFfmetadata(credits.artist)}`);
-  if (metadata.album) lines.push(`album=${escapeFfmetadata(metadata.album)}`);
+  if (effectiveAlbum) lines.push(`album=${escapeFfmetadata(effectiveAlbum)}`);
   if (credits.albumArtist) lines.push(`album_artist=${escapeFfmetadata(credits.albumArtist)}`);
   if (credits.writer) lines.push(`composer=${escapeFfmetadata(credits.writer)}`);
   if (metadata.genre) lines.push(`genre=${escapeFfmetadata(metadata.genre)}`);
@@ -881,7 +885,7 @@ export async function startServer(options?: {
               finalOutPath
             );
 
-            emitJobUpdate(jobId, `[mux] Writing chapter markers (${activeChapters.length}), tags${coverPath ? ', and cover art' : ''} -> ${finalName}`);
+            emitJobUpdate(jobId, `[mux] Writing chapter markers (${activeChapters.length}), tags${coverPath ? ', and book cover' : ''} -> ${finalName}`);
             const muxRes = await runCommand('ffmpeg', muxArgs, (line) => {
               if (line.includes('time=') || line.includes('Output #0')) {
                 emitJobUpdate(jobId, `[ffmpeg] ${line}`);

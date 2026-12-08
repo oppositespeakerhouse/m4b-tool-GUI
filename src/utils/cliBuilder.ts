@@ -110,13 +110,20 @@ export function formatDefaultOutputPath(
   metadata: MetadataFields,
   extension = '.m4b'
 ): string {
+  const isManual = metadata.tagMapping === 'manual';
   const author =
-    sanitizePathSegment(metadata.author || metadata.albumArtist || metadata.artist) ||
-    'Unknown Author';
-  const title = sanitizePathSegment(metadata.name) || 'Untitled Audiobook';
+    sanitizePathSegment(
+      isManual
+        ? metadata.albumArtist || metadata.artist || metadata.author
+        : metadata.author || metadata.albumArtist || metadata.artist
+    ) || 'Unknown Author';
+  const title =
+    sanitizePathSegment(
+      isManual ? metadata.name || metadata.album : metadata.name || metadata.album
+    ) || 'Untitled Audiobook';
   const year = sanitizePathSegment(metadata.year);
   const narrator = sanitizePathSegment(
-    metadata.narrator || (metadata.tagMapping === 'manual' ? metadata.writer : '')
+    isManual ? metadata.writer || metadata.narrator : metadata.narrator || metadata.writer
   );
 
   const yearPart = year ? ` (${year})` : '';
@@ -202,9 +209,13 @@ export function buildM4bToolCommand(params: {
     if (mergeOptions.verbosity) args.push(mergeOptions.verbosity);
 
     const credits = resolveCreditTags(metadata);
+    const effectiveAlbum =
+      metadata.tagMapping === 'manual'
+        ? metadata.album || metadata.name
+        : metadata.name || metadata.album;
     if (metadata.name) args.push(`--name=${quoteArg(metadata.name)}`);
     if (credits.artist) args.push(`--artist=${quoteArg(credits.artist)}`);
-    if (metadata.album) args.push(`--album=${quoteArg(metadata.album)}`);
+    if (effectiveAlbum) args.push(`--album=${quoteArg(effectiveAlbum)}`);
     if (credits.albumArtist) args.push(`--albumartist=${quoteArg(credits.albumArtist)}`);
     if (credits.writer) args.push(`--writer=${quoteArg(credits.writer)}`);
     if (metadata.genre) args.push(`--genre=${quoteArg(metadata.genre)}`);

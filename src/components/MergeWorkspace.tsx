@@ -117,13 +117,13 @@ export function MergeWorkspace({
         )}
       </section>
 
-      {/* Section 2: Metadata & Cover Art + Audio Encoding */}
+      {/* Section 2: Book Metadata & Book Cover + Audio Encoding */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
-        {/* Book Metadata & Cover Art */}
+        {/* Book Metadata & Book Cover */}
         <section className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-5 flex flex-col">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h2 className="font-display text-sm font-semibold text-slate-900">
-              Book Metadata & Cover Art
+              Book Metadata & Book Cover
             </h2>
 
             <div
@@ -146,6 +146,7 @@ export function MergeWorkspace({
                       const resolved = resolveCreditTags(metadata);
                       onChangeMetadata({
                         tagMapping: 'manual',
+                        album: metadata.album || metadata.name,
                         artist: resolved.artist,
                         albumArtist: resolved.albumArtist,
                         writer: resolved.writer,
@@ -167,7 +168,7 @@ export function MergeWorkspace({
           </div>
 
           <div className="flex flex-col sm:flex-row gap-5">
-            {/* Cover Art Slot */}
+            {/* Book Cover Slot */}
             <div className="w-full sm:w-40 shrink-0">
               <input
                 ref={coverInputRef}
@@ -187,14 +188,14 @@ export function MergeWorkspace({
                   <>
                     <img
                       src={coverUrl}
-                      alt={metadata.name ? `${metadata.name} audiobook cover` : 'Audiobook cover art'}
+                      alt={metadata.name ? `${metadata.name} book cover` : 'Audiobook book cover'}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                     <button
                       type="button"
                       onClick={onClearCover}
-                      aria-label="Remove cover art"
+                      aria-label="Remove book cover"
                       className="absolute top-2 right-2 w-7 h-7 rounded-md bg-slate-900/75 text-white hover:bg-slate-900 flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -204,7 +205,7 @@ export function MergeWorkspace({
                   <div className="p-3 text-center">
                     <ImagePlus className="w-6 h-6 text-slate-400 mx-auto mb-1.5" aria-hidden="true" />
                     <p className="text-[11px] text-slate-500">
-                      {mergeOptions.skipCover ? 'Cover skipped' : 'No cover art'}
+                      {mergeOptions.skipCover ? 'Book cover skipped' : 'No book cover'}
                     </p>
                   </div>
                 )}
@@ -215,13 +216,13 @@ export function MergeWorkspace({
                 disabled={mergeOptions.skipCover}
                 className="mt-2.5 w-full py-1.5 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
               >
-                Choose Cover
+                Choose Book Cover
               </button>
             </div>
 
             {/* Metadata Inputs */}
             <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
+              <div className={metadata.tagMapping === 'manual' ? '' : 'sm:col-span-2'}>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Title <span className="font-mono text-[11px] text-slate-400">--name</span>
                 </label>
@@ -234,21 +235,21 @@ export function MergeWorkspace({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Album <span className="font-mono text-[11px] text-slate-400">--album</span>
-                </label>
-                <input
-                  type="text"
-                  value={metadata.album}
-                  onChange={(e) => onChangeMetadata({ album: e.target.value })}
-                  placeholder="The Sound of Time"
-                  className="w-full px-3 py-1.5 text-xs text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600"
-                />
-              </div>
-
               {metadata.tagMapping === 'manual' ? (
                 <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Album <span className="font-mono text-[11px] text-slate-400">--album</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={metadata.album}
+                      onChange={(e) => onChangeMetadata({ album: e.target.value })}
+                      placeholder="The Sound of Time"
+                      className="w-full px-3 py-1.5 text-xs text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600"
+                    />
+                  </div>
+
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Artist <span className="font-mono text-[11px] text-slate-400">--artist</span>
@@ -267,13 +268,13 @@ export function MergeWorkspace({
 
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Writer / Composer <span className="font-mono text-[11px] text-slate-400">--writer</span>
+                      Narrator <span className="font-mono text-[11px] text-slate-400">--writer</span>
                     </label>
                     <input
                       type="text"
                       value={metadata.writer}
                       onChange={(e) => onChangeMetadata({ writer: e.target.value })}
-                      placeholder="Narrator or Author"
+                      placeholder="Julian Mercer"
                       className="w-full px-3 py-1.5 text-xs text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600"
                     />
                     <p className="mt-1 text-[11px] text-slate-500">
@@ -330,7 +331,7 @@ export function MergeWorkspace({
                     />
                     <p className="mt-1 text-[11px] text-slate-500 font-mono">
                       {metadata.tagMapping === 'apple'
-                        ? 'Maps to --writer (MP4 composer/narrator)'
+                        ? 'Maps to --writer (Narrator)'
                         : 'Maps to --artist'}
                     </p>
                   </div>
@@ -421,6 +422,11 @@ export function MergeWorkspace({
                 placeholder="Author/Book Title/Book Title - Author (Year) (Narrator).m4b"
                 className="w-full px-3 py-1.5 text-xs font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600"
               />
+              {!isOutputCustom && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Auto-synced from Book Metadata & Book Cover
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
