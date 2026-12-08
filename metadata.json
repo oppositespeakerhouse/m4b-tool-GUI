@@ -1,0 +1,6 @@
+{
+  "name": "m4b-tool Studio",
+  "description": "Visual audiobook mastering workbench and GUI for m4b-tool with live FFmpeg merging, splitting, chapter editing, and CLI command generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

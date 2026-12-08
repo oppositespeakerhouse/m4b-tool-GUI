@@ -1,0 +1,32 @@
+appId: com.m4btool.studio
+productName: m4b-tool Studio
+copyright: MIT
+directories:
+  output: ../release
+files:
+  - main.cjs
+  - package.json
+extraResources:
+  - from: ../dist
+    to: dist
+  - from: app
+    to: app
+  - from: bin
+    to: bin
+    filter:
+      - "**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: "m4b-tool-Studio-Setup-${version}-${arch}.${ext}"
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  perMachine: false
+portable:
+  artifactName: "m4b-tool-Studio-Portable-${version}-${arch}.${ext}"
