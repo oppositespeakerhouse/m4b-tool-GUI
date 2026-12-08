@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Optional release tag override (defaults to desktop/package.json version)"
         type: string
-        default: "v1.0.0"
+        default: ""
   push:
     branches:
       - main
@@ -60,6 +60,13 @@ jobs:
           npm --prefix desktop install --no-audit --no-fund
           npm --prefix desktop run build:win
 
+      - name: Read desktop version
+        id: pkg
+        shell: pwsh
+        run: |
+          $ver = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+
       - name: Upload Windows .exe artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -70,7 +77,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || (inputs.release_tag || 'v1.0.0') }}
-          name: m4b-tool Studio ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || (inputs.release_tag || 'v1.0.0') }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || (inputs.release_tag || format('v{0}', steps.pkg.outputs.version)) }}
+          name: m4b-tool Studio ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || (inputs.release_tag || format('v{0}', steps.pkg.outputs.version)) }}
           generate_release_notes: true
           files: release/*.exe
