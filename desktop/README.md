@@ -6,7 +6,7 @@ This folder packages **m4b-tool Studio** as a standalone Windows desktop applica
 
 1. From the project root, install dependencies and build the frontend + server bundle:
    ```bash
-   npm install
+   npm install --legacy-peer-deps
    npm run build:desktop
    ```
 2. Place `ffmpeg.exe` and `ffprobe.exe` inside `desktop/bin/` (optional if `ffmpeg` is already on your Windows `PATH`, but recommended for a self-contained `.exe`).
