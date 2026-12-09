@@ -25,9 +25,11 @@ import {
   buildM4bToolCommand,
   exportChaptersTxt,
   formatDefaultOutputPath,
+  naturalCompareNames,
 } from './utils/cliBuilder';
 
 const CUSTOM_PRESETS_STORAGE_KEY = 'm4b_tool_studio_custom_presets_v1';
+const MASTER_OUTPUT_DIR_STORAGE_KEY = 'm4b_tool_studio_master_dir_v1';
 
 function createWorkspaceId(): string {
   const bytes = new Uint8Array(6);
@@ -67,7 +69,15 @@ export default function App() {
 
   const [isUploading, setIsUploading] = useState(false);
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
+  const [isDetectingSilence, setIsDetectingSilence] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [masterOutputDir, setMasterOutputDir] = useState<string>(() => {
+    try {
+      return localStorage.getItem(MASTER_OUTPUT_DIR_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [mergeOptions, setMergeOptions] = useState<MergeOptions>({
     inputPath: './input_tracks',
@@ -85,6 +95,7 @@ export default function App() {
     adjustBySilence: false,
     force: false,
     verbosity: '',
+    normalizeLoudness: false,
   });
 
   const [metadata, setMetadata] = useState<MetadataFields>({
@@ -240,7 +251,9 @@ export default function App() {
         throw new Error(data.error || 'Upload failed');
       }
 
-      const incoming = (data.tracks || []) as AudioTrack[];
+      const incoming = ((data.tracks || []) as AudioTrack[]).sort((a, b) =>
+        naturalCompareNames(a.originalName, b.originalName)
+      );
       const combined = [...tracks, ...incoming];
       syncTracksDerivedState(combined);
 
@@ -350,6 +363,90 @@ export default function App() {
     syncTracksDerivedState(copy);
   }
 
+  function handleReorderTrack(fromIndex: number, toIndex: number) {
+    if (
+      fromIndex < 0 ||
+      fromIndex >= tracks.length ||
+      toIndex < 0 ||
+      toIndex >= tracks.length ||
+      fromIndex === toIndex
+    ) {
+      return;
+    }
+    const copy = [...tracks];
+    const [moved] = copy.splice(fromIndex, 1);
+    copy.splice(toIndex, 0, moved);
+    syncTracksDerivedState(copy);
+  }
+
+  function handleSortTracksNatural() {
+    if (tracks.length <= 1) return;
+    const sorted = [...tracks].sort((a, b) =>
+      naturalCompareNames(a.originalName, b.originalName)
+    );
+    syncTracksDerivedState(sorted);
+  }
+
+  async function handleChangeMasterOutputDir(dirPath: string): Promise<string | null> {
+    if (!dirPath) {
+      setMasterOutputDir('');
+      try {
+        localStorage.removeItem(MASTER_OUTPUT_DIR_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+    try {
+      const res = await fetch('/api/output-folder/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderPath: dirPath }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return data.error || 'Could not access folder path';
+      }
+      const normalized = String(data.normalizedPath || dirPath);
+      setMasterOutputDir(normalized);
+      try {
+        localStorage.setItem(MASTER_OUTPUT_DIR_STORAGE_KEY, normalized);
+      } catch {
+        // ignore
+      }
+      return null;
+    } catch (err) {
+      return (err as Error).message;
+    }
+  }
+
+  async function handleDetectChaptersFromSilence(track: AudioTrack) {
+    setErrorBanner(null);
+    setIsDetectingSilence(true);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/detect-chapters`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storedName: track.storedName,
+          silenceMinLengthMs: Number(chaptersOptions.silenceMinLength) || 1750,
+          durationSec: track.durationSec,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Silence detection failed');
+      }
+      if (Array.isArray(data.chapters) && data.chapters.length > 0) {
+        setChapters(data.chapters);
+      }
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    } finally {
+      setIsDetectingSilence(false);
+    }
+  }
+
   async function handleRemoveTrack(track: AudioTrack) {
     const remaining = tracks.filter((t) => t.id !== track.id);
     syncTracksDerivedState(remaining);
@@ -428,6 +525,7 @@ export default function App() {
           chaptersOptions,
           chapters,
           coverFileName,
+          masterOutputDir: masterOutputDir || undefined,
         }),
       });
       const data = await res.json();
@@ -469,7 +567,10 @@ export default function App() {
               outputFileName: payload.outputFileName ?? prev?.outputFileName,
               outputMime: payload.outputMime ?? prev?.outputMime,
               outputSizeBytes: payload.outputSizeBytes ?? prev?.outputSizeBytes,
+              savedToPath: payload.savedToPath ?? prev?.savedToPath,
+              savedFilesCount: payload.savedFilesCount ?? prev?.savedFilesCount,
               splitFiles: payload.splitFiles ?? prev?.splitFiles,
+              qualityReport: payload.qualityReport ?? prev?.qualityReport,
               createdAt: prev?.createdAt || Date.now(),
               error: payload.error,
             };
@@ -596,12 +697,16 @@ export default function App() {
           workspaceId={workspaceId}
           tracks={tracks}
           capabilities={capabilities}
+          masterOutputDir={masterOutputDir}
           isUploading={isUploading}
           isLoadingDemo={isLoadingDemo}
           onUploadFiles={handleUploadFiles}
           onLoadDemo={handleLoadDemo}
           onMoveTrack={handleMoveTrack}
+          onReorderTrack={handleReorderTrack}
+          onSortTracksNatural={handleSortTracksNatural}
           onRemoveTrack={handleRemoveTrack}
+          onChangeMasterOutputDir={handleChangeMasterOutputDir}
         />
 
         <main className="flex-1 min-w-0 p-6 lg:p-8 max-w-[1160px] space-y-6">
@@ -639,6 +744,7 @@ export default function App() {
               mergeOptions={mergeOptions}
               metadata={metadata}
               coverUrl={coverUrl}
+              masterOutputDir={masterOutputDir}
               isOutputCustom={isMergeOutputCustom}
               onResetOutputDefault={() => {
                 setIsMergeOutputCustom(false);
@@ -704,6 +810,7 @@ export default function App() {
               tracks={tracks}
               chapters={chapters}
               chaptersOptions={chaptersOptions}
+              isDetectingSilence={isDetectingSilence}
               onChangeChapters={setChapters}
               onChangeChaptersOptions={(patch) => {
                 if (patch.outputFile !== undefined) {
@@ -712,6 +819,7 @@ export default function App() {
                 setChaptersOptions((prev) => ({ ...prev, ...patch }));
               }}
               onSyncFromTracks={() => setChapters(buildChaptersFromTracks(tracks))}
+              onDetectFromSilence={handleDetectChaptersFromSilence}
             />
           )}
 

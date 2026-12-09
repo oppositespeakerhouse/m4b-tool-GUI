@@ -8,6 +8,7 @@ interface MergeWorkspaceProps {
   mergeOptions: MergeOptions;
   metadata: MetadataFields;
   coverUrl: string | null;
+  masterOutputDir?: string;
   isOutputCustom?: boolean;
   onResetOutputDefault?: () => void;
   onChangeMergeOptions: (patch: Partial<MergeOptions>) => void;
@@ -22,6 +23,7 @@ export function MergeWorkspace({
   mergeOptions,
   metadata,
   coverUrl,
+  masterOutputDir,
   isOutputCustom,
   onResetOutputDefault,
   onChangeMergeOptions,
@@ -31,6 +33,21 @@ export function MergeWorkspace({
   onClearCover,
 }: MergeWorkspaceProps) {
   const coverInputRef = useRef<HTMLInputElement>(null);
+
+  const lossyBitrates = tracks
+    .filter(
+      (t) =>
+        t.bitrateKbps > 0 &&
+        !['flac', 'alac', 'pcm_s16le', 'wav'].includes(t.codec.toLowerCase())
+    )
+    .map((t) => t.bitrateKbps);
+  const maxSourceLossyKbps = lossyBitrates.length > 0 ? Math.max(...lossyBitrates) : 0;
+  const targetKbps = parseInt(mergeOptions.audioBitrate, 10) || 64;
+  const showBitrateWarning =
+    !mergeOptions.noConversion &&
+    mergeOptions.audioCodec !== 'copy' &&
+    maxSourceLossyKbps > 0 &&
+    targetKbps > Math.round(maxSourceLossyKbps * 1.4);
 
   let runningSec = 0;
   const chapterRows = tracks.map((t, idx) => {
@@ -422,11 +439,15 @@ export function MergeWorkspace({
                 placeholder="Author/Book Title/Book Title - Author (Year) (Narrator).m4b"
                 className="w-full px-3 py-1.5 text-xs font-mono text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-amber-600"
               />
-              {!isOutputCustom && (
+              {masterOutputDir ? (
+                <p className="mt-1 text-[11px] text-emerald-700 font-mono truncate" title={`${masterOutputDir}/${mergeOptions.outputFile}`}>
+                  Auto-saves into Master Folder: {masterOutputDir}
+                </p>
+              ) : !isOutputCustom ? (
                 <p className="mt-1 text-[11px] text-slate-500">
                   Auto-synced from Book Metadata & Book Cover
                 </p>
-              )}
+              ) : null}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -472,6 +493,11 @@ export function MergeWorkspace({
                   <option value="192k">192k</option>
                   <option value="256k">256k</option>
                 </select>
+                {showBitrateWarning && (
+                  <p className="mt-1 text-[11px] text-amber-700">
+                    Sources max {maxSourceLossyKbps}k; higher bitrate adds size without improving audio.
+                  </p>
+                )}
               </div>
 
               <div>
@@ -604,6 +630,24 @@ export function MergeWorkspace({
                   className="rounded border-slate-300 text-amber-700 focus:ring-amber-600"
                 />
                 <span className="font-mono text-[11px]">--force</span>
+              </label>
+
+              <label
+                className="inline-flex items-center gap-2 cursor-pointer col-span-2"
+                title="Levels track-to-track spoken word loudness to -16 LUFS during encoding"
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(mergeOptions.normalizeLoudness)}
+                  disabled={mergeOptions.noConversion || mergeOptions.audioCodec === 'copy'}
+                  onChange={(e) =>
+                    onChangeMergeOptions({ normalizeLoudness: e.target.checked })
+                  }
+                  className="rounded border-slate-300 text-amber-700 focus:ring-amber-600 disabled:opacity-50"
+                />
+                <span className="text-xs text-slate-700">
+                  Normalize spoken loudness <span className="font-mono text-[11px] text-slate-400">(-16 LUFS)</span>
+                </span>
               </label>
             </div>
           </div>

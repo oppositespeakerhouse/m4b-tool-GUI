@@ -106,6 +106,15 @@ export function sanitizePathSegment(value: string): string {
     .trim();
 }
 
+const naturalCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+export function naturalCompareNames(a: string, b: string): number {
+  return naturalCollator.compare(a, b);
+}
+
 export function formatDefaultOutputPath(
   metadata: MetadataFields,
   extension = '.m4b'

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -70,6 +70,7 @@ async function createMainWindow() {
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -120,6 +121,25 @@ async function createMainWindow() {
   win.show();
   win.focus();
 }
+
+ipcMain.handle('desktop:pick-directory', async () => {
+  const result = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: 'Select Master Audiobook Output Folder',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return null;
+  }
+  return result.filePaths[0];
+});
+
+ipcMain.handle('desktop:reveal-path', async (_event, targetPath) => {
+  if (!targetPath || typeof targetPath !== 'string') return false;
+  const resolved = path.resolve(targetPath);
+  if (!fs.existsSync(resolved)) return false;
+  shell.showItemInFolder(resolved);
+  return true;
+});
 
 app.whenReady().then(() => {
   if (!gotLock) return;

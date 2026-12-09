@@ -13,6 +13,8 @@ import type {
   JobRecord,
   MergeOptions,
   MetadataFields,
+  QualityCheckItem,
+  QualityCheckReport,
   ServerCapabilities,
   SplitOptions,
 } from './src/types/m4b.ts';
@@ -68,6 +70,93 @@ function sanitizeBaseFilename(name: string, fallback = 'file'): string {
   const base = path.basename(name).replace(/[\x00-\x1f<>:"/\\|?*]+/g, '_').trim();
   if (!base || base === '.' || base === '..') return fallback;
   return base.slice(0, 140);
+}
+
+const BLOCKED_SYSTEM_PREFIXES = [
+  '/etc',
+  '/bin',
+  '/sbin',
+  '/usr',
+  '/boot',
+  '/sys',
+  '/proc',
+  '/dev',
+  '/lib',
+  '/lib64',
+];
+
+function validateMasterOutputDir(rawDir: string): string {
+  const trimmed = String(rawDir || '').trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    throw new Error('Master output folder path is empty or invalid.');
+  }
+  if (!path.isAbsolute(trimmed)) {
+    throw new Error('Master output folder must be an absolute directory path.');
+  }
+  const resolved = path.resolve(trimmed);
+  const parsed = path.parse(resolved);
+  if (resolved === parsed.root) {
+    throw new Error('Cannot use a filesystem or drive root directly as the master output folder.');
+  }
+  const normalizedLower = resolved.replace(/\\+/g, '/').toLowerCase();
+  for (const blocked of BLOCKED_SYSTEM_PREFIXES) {
+    if (normalizedLower === blocked || normalizedLower.startsWith(blocked + '/')) {
+      throw new Error(`System folder "${resolved}" is not allowed as a master output folder.`);
+    }
+  }
+  if (/^[a-z]:\/(windows|program files|program files \(x86\)|programdata)(\/|$)/i.test(normalizedLower)) {
+    throw new Error(`System folder "${resolved}" is not allowed as a master output folder.`);
+  }
+  fs.mkdirSync(resolved, { recursive: true });
+  fs.accessSync(resolved, fs.constants.W_OK);
+  return resolved;
+}
+
+function resolveMasterRelativeSegments(relativePath: string, fallbackLeaf: string): string[] {
+  const rawSegments = String(relativePath || '')
+    .split(/[/\\]+/)
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '.' && s !== '..' && !/^[a-zA-Z]:$/.test(s));
+  const safeSegments = rawSegments.map((s) => sanitizeBaseFilename(s, 'item'));
+  if (safeSegments.length === 0) {
+    return [sanitizeBaseFilename(fallbackLeaf, 'audiobook.m4b')];
+  }
+  return safeSegments;
+}
+
+function saveFileToMasterDir(
+  masterDir: string,
+  relativeOutputFile: string,
+  sourcePath: string,
+  fallbackLeaf: string
+): string {
+  const validatedMaster = validateMasterOutputDir(masterDir);
+  const safeSegments = resolveMasterRelativeSegments(relativeOutputFile, fallbackLeaf);
+  const targetPath = resolveSafePath(validatedMaster, ...safeSegments);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fs.copyFileSync(sourcePath, targetPath);
+  return targetPath;
+}
+
+function saveSplitFilesToMasterDir(
+  masterDir: string,
+  subfolderSegments: string[],
+  produced: { name: string; path: string }[]
+): string {
+  const validatedMaster = validateMasterOutputDir(masterDir);
+  const safeFolderSegs = subfolderSegments
+    .map((s) => sanitizeBaseFilename(s, 'Audiobook'))
+    .filter(Boolean);
+  const targetDir =
+    safeFolderSegs.length > 0
+      ? resolveSafePath(validatedMaster, ...safeFolderSegs)
+      : validatedMaster;
+  fs.mkdirSync(targetDir, { recursive: true });
+  for (const item of produced) {
+    const dest = resolveSafePath(targetDir, sanitizeBaseFilename(item.name, 'chapter.m4a'));
+    fs.copyFileSync(item.path, dest);
+  }
+  return targetDir;
 }
 
 function getWorkspaceDirs(workspaceId: string) {
@@ -329,6 +418,172 @@ function buildFfmetadataContent(metadata: MetadataFields, chapters: ChapterItem[
   return lines.join('\n');
 }
 
+async function detectSilenceIntervals(
+  filePath: string,
+  minSilenceSec = 1.25
+): Promise<{ start: number; end: number; mid: number; duration: number }[]> {
+  const safeMin = Math.max(0.25, Math.min(10, Number(minSilenceSec) || 1.25));
+  const res = await runCommand('ffmpeg', [
+    '-hide_banner',
+    '-i',
+    filePath,
+    '-af',
+    `silencedetect=noise=-35dB:d=${safeMin.toFixed(2)}`,
+    '-f',
+    'null',
+    '-',
+  ]);
+  const intervals: { start: number; end: number; mid: number; duration: number }[] = [];
+  let pendingStart: number | null = null;
+  for (const line of res.stderr.split(/[\r\n]+/)) {
+    const startMatch = line.match(/silence_start:\s*([0-9.]+)/);
+    if (startMatch) {
+      pendingStart = Number(startMatch[1]);
+      continue;
+    }
+    const endMatch = line.match(/silence_end:\s*([0-9.]+)\s*\|\s*silence_duration:\s*([0-9.]+)/);
+    if (endMatch) {
+      const end = Number(endMatch[1]);
+      const duration = Number(endMatch[2]);
+      const start = pendingStart !== null ? pendingStart : Math.max(0, end - duration);
+      intervals.push({
+        start,
+        end,
+        mid: (start + end) / 2,
+        duration,
+      });
+      pendingStart = null;
+    }
+  }
+  return intervals;
+}
+
+async function verifyOutputArtifact(params: {
+  filePath: string;
+  expectedDurationSec?: number;
+  expectedChapterCount?: number;
+  expectCover?: boolean;
+  expectedTitle?: string;
+}): Promise<QualityCheckReport> {
+  const { filePath, expectedDurationSec, expectedChapterCount, expectCover, expectedTitle } = params;
+  const checks: QualityCheckItem[] = [];
+
+  const [probeRes, decodeRes] = await Promise.all([
+    runCommand('ffprobe', [
+      '-v',
+      'quiet',
+      '-print_format',
+      'json',
+      '-show_format',
+      '-show_streams',
+      '-show_chapters',
+      filePath,
+    ]),
+    runCommand('ffmpeg', ['-v', 'error', '-i', filePath, '-f', 'null', '-']),
+  ]);
+
+  let parsed: any = {};
+  if (probeRes.code === 0 && probeRes.stdout) {
+    try {
+      parsed = JSON.parse(probeRes.stdout);
+    } catch {
+      parsed = {};
+    }
+  }
+
+  const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+  const audioStream = streams.find((s: any) => s.codec_type === 'audio');
+  const picStream = streams.find(
+    (s: any) =>
+      s.disposition?.attached_pic === 1 ||
+      (s.codec_type === 'video' && ['mjpeg', 'png', 'bmp', 'webp'].includes(String(s.codec_name || '').toLowerCase()))
+  );
+  const format = parsed.format || {};
+  const actualDuration = Number(format.duration || audioStream?.duration || 0) || 0;
+  const rawBitrate = Number(format.bit_rate || audioStream?.bit_rate || 0) || 0;
+  const bitrateKbps = rawBitrate > 0 ? Math.round(rawBitrate / 1000) : 0;
+  const sampleRate = Number(audioStream?.sample_rate || 0) || 0;
+  const channels = Number(audioStream?.channels || 0) || 0;
+  const codec = String(audioStream?.codec_name || 'unknown');
+  const chapterCount = Array.isArray(parsed.chapters) ? parsed.chapters.length : 0;
+  const errorLines = decodeRes.stderr
+    .split(/[\r\n]+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const decodeErrors = decodeRes.code === 0 ? errorLines.length : Math.max(1, errorLines.length);
+
+  checks.push({
+    label: 'Stream Decode',
+    status: decodeErrors === 0 && audioStream ? 'pass' : 'fail',
+    detail:
+      decodeErrors === 0 && audioStream
+        ? `0 decode errors (${codec.toUpperCase()}, ${bitrateKbps || '?'}k, ${sampleRate || '?'} Hz)`
+        : `${decodeErrors} decode error(s) detected`,
+  });
+
+  if (expectedDurationSec && expectedDurationSec > 0) {
+    const delta = Math.abs(actualDuration - expectedDurationSec);
+    const tolerance = Math.max(2.5, (expectedChapterCount || 1) * 0.45);
+    checks.push({
+      label: 'Duration Match',
+      status: actualDuration > 0 && delta <= tolerance ? 'pass' : actualDuration > 0 ? 'warn' : 'fail',
+      detail: `${actualDuration.toFixed(1)}s actual vs ${expectedDurationSec.toFixed(1)}s expected`,
+    });
+  }
+
+  if (expectedChapterCount !== undefined) {
+    checks.push({
+      label: 'Chapters',
+      status: chapterCount === expectedChapterCount ? 'pass' : chapterCount > 0 ? 'warn' : 'fail',
+      detail: `${chapterCount} / ${expectedChapterCount} markers present`,
+    });
+  }
+
+  if (expectCover !== undefined) {
+    checks.push({
+      label: 'Book Cover',
+      status: !expectCover || Boolean(picStream) ? 'pass' : 'warn',
+      detail: expectCover
+        ? picStream
+          ? 'Embedded cover stream verified'
+          : 'Expected cover stream was missing'
+        : 'Skipped per settings',
+    });
+  }
+
+  const tagsObj = format.tags || {};
+  const tagKeysLower = new Map<string, string>();
+  for (const [k, v] of Object.entries(tagsObj)) {
+    if (v !== undefined && v !== null && String(v).trim()) {
+      tagKeysLower.set(k.toLowerCase(), String(v).trim());
+    }
+  }
+  const hasTitle = Boolean(tagKeysLower.get('title'));
+  checks.push({
+    label: 'Metadata Tags',
+    status: !expectedTitle || hasTitle ? 'pass' : 'warn',
+    detail: `${tagKeysLower.size} container tag(s) written`,
+  });
+
+  const hasFail = checks.some((c) => c.status === 'fail');
+  const hasWarn = checks.some((c) => c.status === 'warn');
+
+  return {
+    overall: hasFail ? 'fail' : hasWarn ? 'warn' : 'pass',
+    durationSec: actualDuration,
+    expectedDurationSec,
+    codec,
+    bitrateKbps,
+    sampleRate,
+    channels,
+    chapterCount,
+    expectedChapterCount,
+    hasCoverStream: Boolean(picStream),
+    decodeErrors,
+    checks,
+  };
+}
+
 // Job store & SSE subscribers
 const jobs = new Map<string, JobRecord & { outputPath?: string }>();
 const jobSubscribers = new Map<string, Set<Response>>();
@@ -353,7 +608,10 @@ function emitJobUpdate(jobId: string, logLine?: string) {
     outputFileName: job.outputFileName,
     outputMime: job.outputMime,
     outputSizeBytes: job.outputSizeBytes,
+    savedToPath: job.savedToPath,
+    savedFilesCount: job.savedFilesCount,
     splitFiles: job.splitFiles,
+    qualityReport: job.qualityReport,
     error: job.error,
   });
 
@@ -401,6 +659,7 @@ async function detectCapabilities(): Promise<ServerCapabilities> {
     ffprobeAvailable: ffprobeVer.code === 0,
     nativeM4bToolInstalled: m4bWhich.code === 0,
     supportedEncoders,
+    defaultMasterOutputDir: path.join(os.homedir(), 'Audiobooks'),
   };
 }
 
@@ -487,6 +746,17 @@ export async function startServer(options?: {
       res.json(caps);
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  // Validate & prepare a master output folder path
+  app.post('/api/output-folder/validate', (req: Request, res: Response) => {
+    try {
+      const folderPath = String(req.body?.folderPath || '');
+      const normalizedPath = validateMasterOutputDir(folderPath);
+      res.json({ ok: true, normalizedPath });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
     }
   });
 
@@ -696,6 +966,57 @@ export async function startServer(options?: {
     }
   });
 
+  // Detect chapter split points using FFmpeg silencedetect
+  app.post('/api/workspaces/:workspaceId/detect-chapters', async (req: Request, res: Response) => {
+    try {
+      const workspaceId = assertValidId(String(req.params.workspaceId || ''));
+      const { tracksDir } = getWorkspaceDirs(workspaceId);
+      const storedName = sanitizeBaseFilename(String(req.body?.storedName || ''));
+      const silenceMinLengthMs = Number(req.body?.silenceMinLengthMs || 1750);
+      const minGapBetweenChaptersSec = Math.max(2, Number(req.body?.minChapterGapSec || 8));
+
+      const fullPath = resolveSafePath(tracksDir, storedName);
+      if (!fs.existsSync(fullPath)) {
+        return res.status(404).json({ error: 'Selected audio track not found.' });
+      }
+
+      const { track } = await probeAudioFile(fullPath, storedName, 'probe');
+      const totalDur = Math.max(0.5, track.durationSec || Number(req.body?.durationSec || 0));
+      const intervals = await detectSilenceIntervals(
+        fullPath,
+        Math.max(0.3, Math.min(8, silenceMinLengthMs / 1000))
+      );
+
+      // Filter silence midpoints away from start/end edges and enforce minimum chapter length
+      const cutPoints: number[] = [];
+      let lastCut = 0;
+      for (const iv of intervals) {
+        if (iv.mid > 1.5 && iv.mid < totalDur - 1.5 && iv.mid - lastCut >= minGapBetweenChaptersSec) {
+          cutPoints.push(Number(iv.mid.toFixed(3)));
+          lastCut = iv.mid;
+        }
+      }
+
+      const boundaries = [0, ...cutPoints, totalDur];
+      const detectedChapters: ChapterItem[] = [];
+      for (let i = 0; i < boundaries.length - 1; i++) {
+        detectedChapters.push({
+          id: `sil-${i + 1}-${crypto.randomBytes(2).toString('hex')}`,
+          startSec: boundaries[i],
+          endSec: boundaries[i + 1],
+          title: `Chapter ${i + 1}`,
+        });
+      }
+
+      res.json({
+        chapters: detectedChapters,
+        silenceCount: intervals.length,
+      });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
   // Start processing job (merge | split | chapters)
   app.post('/api/jobs/run', async (req: Request, res: Response) => {
     try {
@@ -709,6 +1030,7 @@ export async function startServer(options?: {
         chaptersOptions,
         chapters,
         coverFileName,
+        masterOutputDir,
       } = req.body as {
         workspaceId: string;
         subcommand: 'merge' | 'split' | 'chapters';
@@ -719,7 +1041,13 @@ export async function startServer(options?: {
         chaptersOptions: ChaptersOptions;
         chapters: ChapterItem[];
         coverFileName?: string;
+        masterOutputDir?: string;
       };
+
+      const validatedMasterDir =
+        masterOutputDir && String(masterOutputDir).trim()
+          ? validateMasterOutputDir(String(masterOutputDir))
+          : null;
 
       const { tracksDir, coverDir, jobsDir } = getWorkspaceDirs(workspaceId);
       const jobId = `job-${crypto.randomBytes(6).toString('hex')}`;
@@ -770,17 +1098,9 @@ export async function startServer(options?: {
               ? mergeOptions.audioProfile
               : '';
 
-            const segmentPaths: string[] = [];
+            const segmentPaths: string[] = new Array(tracks.length);
             const computedChapters: ChapterItem[] = [];
             let cursorSec = 0;
-
-            const uniformAac = tracks.every((t) => ['aac', 'alac'].includes(t.codec.toLowerCase()));
-            const useCopy = (mergeOptions.noConversion || effectiveCodec === 'copy') && uniformAac;
-
-            emitJobUpdate(
-              jobId,
-              `[m4b-tool merge] Preparing ${tracks.length} track(s) · mode=${useCopy ? 'stream-copy' : `encode(${effectiveCodec} ${bitrate})`}`
-            );
 
             for (let i = 0; i < tracks.length; i++) {
               const t = tracks[i];
@@ -788,7 +1108,6 @@ export async function startServer(options?: {
               if (!fs.existsSync(srcPath)) {
                 throw new Error(`Missing source file: ${t.originalName}`);
               }
-
               const startSec = cursorSec;
               const endSec = cursorSec + Math.max(0.5, t.durationSec);
               cursorSec = endSec;
@@ -802,29 +1121,62 @@ export async function startServer(options?: {
                 endSec,
                 title,
               });
+            }
 
-              if (useCopy) {
-                segmentPaths.push(srcPath);
-              } else {
-                const segOut = resolveSafePath(jobWorkDir, `seg-${String(i).padStart(4, '0')}.m4a`);
-                const segArgs: string[] = ['-y', '-i', srcPath, '-vn', '-c:a', 'aac', '-b:a', bitrate];
-                if (sampleRate) segArgs.push('-ar', sampleRate);
-                if (channels) segArgs.push('-ac', channels);
-                if (profile === 'aac_lc') segArgs.push('-profile:a', 'aac_low');
-                else if (profile === 'aac_he') segArgs.push('-profile:a', 'aac_he');
-                else if (profile === 'aac_he_v2') segArgs.push('-profile:a', 'aac_he_v2');
-                segArgs.push('-movflags', '+faststart', segOut);
+            const uniformAac = tracks.every((t) => ['aac', 'alac'].includes(t.codec.toLowerCase()));
+            const isNoConversion = mergeOptions.noConversion || effectiveCodec === 'copy';
+            const applyLoudness = Boolean(mergeOptions.normalizeLoudness) && !isNoConversion;
+            const useCopy = isNoConversion && uniformAac;
+            const concurrency = useCopy ? 1 : Math.max(1, Math.min(8, Number(mergeOptions.jobs) || 4));
 
-                emitJobUpdate(jobId, `[transcode ${i + 1}/${tracks.length}] ${t.originalName} -> AAC ${bitrate}`);
-                const resSeg = await runCommand('ffmpeg', segArgs);
-                if (resSeg.code !== 0) {
-                  throw new Error(`FFmpeg transcode failed for ${t.originalName}: ${resSeg.stderr.slice(-400)}`);
-                }
-                segmentPaths.push(segOut);
+            emitJobUpdate(
+              jobId,
+              `[m4b-tool merge] Preparing ${tracks.length} track(s) · mode=${useCopy ? 'stream-copy' : `encode(${effectiveCodec} ${bitrate}, jobs=${concurrency}${applyLoudness ? ', loudnorm=-16LUFS' : ''})`}`
+            );
+
+            let completedTracks = 0;
+            if (useCopy) {
+              for (let i = 0; i < tracks.length; i++) {
+                segmentPaths[i] = resolveSafePath(tracksDir, sanitizeBaseFilename(tracks[i].storedName));
+                completedTracks++;
+                job.progress = Math.min(72, Math.round((completedTracks / tracks.length) * 62) + 10);
+                emitJobUpdate(jobId);
               }
+            } else {
+              let nextIndex = 0;
+              const workerCount = Math.min(concurrency, tracks.length);
+              await Promise.all(
+                Array.from({ length: workerCount }, async () => {
+                  while (true) {
+                    const i = nextIndex++;
+                    if (i >= tracks.length) break;
+                    const t = tracks[i];
+                    const srcPath = resolveSafePath(tracksDir, sanitizeBaseFilename(t.storedName));
+                    const segOut = resolveSafePath(jobWorkDir, `seg-${String(i).padStart(4, '0')}.m4a`);
+                    const segArgs: string[] = ['-y', '-i', srcPath, '-vn'];
+                    if (applyLoudness) {
+                      segArgs.push('-af', 'loudnorm=I=-16:TP=-1.5:LRA=11');
+                    }
+                    segArgs.push('-c:a', 'aac', '-b:a', bitrate);
+                    if (sampleRate) segArgs.push('-ar', sampleRate);
+                    if (channels) segArgs.push('-ac', channels);
+                    if (profile === 'aac_lc') segArgs.push('-profile:a', 'aac_low');
+                    else if (profile === 'aac_he') segArgs.push('-profile:a', 'aac_he');
+                    else if (profile === 'aac_he_v2') segArgs.push('-profile:a', 'aac_he_v2');
+                    segArgs.push('-movflags', '+faststart', segOut);
 
-              job.progress = Math.min(75, Math.round(((i + 1) / tracks.length) * 65) + 10);
-              emitJobUpdate(jobId);
+                    emitJobUpdate(jobId, `[transcode ${i + 1}/${tracks.length}] ${t.originalName} -> AAC ${bitrate}`);
+                    const resSeg = await runCommand('ffmpeg', segArgs);
+                    if (resSeg.code !== 0) {
+                      throw new Error(`FFmpeg transcode failed for ${t.originalName}: ${resSeg.stderr.slice(-400)}`);
+                    }
+                    segmentPaths[i] = segOut;
+                    completedTracks++;
+                    job.progress = Math.min(72, Math.round((completedTracks / tracks.length) * 62) + 10);
+                    emitJobUpdate(jobId);
+                  }
+                })
+              );
             }
 
             // Build concat list
@@ -834,11 +1186,30 @@ export async function startServer(options?: {
               .join('\n');
             fs.writeFileSync(concatFilePath, concatBody, 'utf8');
 
-            // Build FFMETADATA1 file
-            const activeChapters =
+            let activeChapters =
               chapters && chapters.length === tracks.length && !mergeOptions.useFilenamesAsChapters
-                ? chapters
-                : computedChapters;
+                ? chapters.map((c) => ({ ...c }))
+                : computedChapters.map((c) => ({ ...c }));
+
+            if (mergeOptions.adjustBySilence && activeChapters.length > 1) {
+              emitJobUpdate(jobId, '[silence] Scanning chapter boundaries for pause alignment...');
+              let adjustedCount = 0;
+              for (let i = 0; i < segmentPaths.length - 1; i++) {
+                const segFile = segmentPaths[i];
+                const intervals = await detectSilenceIntervals(segFile, 0.4).catch(() => []);
+                const chDur = activeChapters[i].endSec - activeChapters[i].startSec;
+                const tailSilence = intervals.find((iv) => chDur - iv.mid <= 2.5 && chDur - iv.mid >= 0.05);
+                if (tailSilence) {
+                  const newEnd = activeChapters[i].startSec + tailSilence.mid;
+                  activeChapters[i].endSec = newEnd;
+                  activeChapters[i + 1].startSec = newEnd;
+                  adjustedCount++;
+                }
+              }
+              emitJobUpdate(jobId, `[silence] Adjusted ${adjustedCount} chapter boundary marker(s).`);
+            }
+
+            // Build FFMETADATA1 file
             const ffmetaPath = resolveSafePath(jobWorkDir, 'ffmetadata.txt');
             fs.writeFileSync(ffmetaPath, buildFfmetadataContent(metadata, activeChapters), 'utf8');
 
@@ -894,6 +1265,33 @@ export async function startServer(options?: {
 
             if (muxRes.code !== 0 || !fs.existsSync(finalOutPath)) {
               throw new Error(`FFmpeg mux failed: ${muxRes.stderr.slice(-500)}`);
+            }
+
+            job.progress = 88;
+            emitJobUpdate(jobId, '[verify] Running FFprobe & full stream decode quality check...');
+            const expectedDuration = tracks.reduce((sum, t) => sum + (Number(t.durationSec) || 0), 0);
+            const qualityReport = await verifyOutputArtifact({
+              filePath: finalOutPath,
+              expectedDurationSec: expectedDuration,
+              expectedChapterCount: activeChapters.length,
+              expectCover: Boolean(coverPath),
+              expectedTitle: metadata.name,
+            });
+            job.qualityReport = qualityReport;
+            emitJobUpdate(
+              jobId,
+              `[verify] Status=${qualityReport.overall.toUpperCase()} · chapters=${qualityReport.chapterCount}/${activeChapters.length} · decodeErrors=${qualityReport.decodeErrors}`
+            );
+
+            if (validatedMasterDir) {
+              const savedPath = saveFileToMasterDir(
+                validatedMasterDir,
+                mergeOptions.outputFile || finalName,
+                finalOutPath,
+                finalName
+              );
+              job.savedToPath = savedPath;
+              emitJobUpdate(jobId, `[master-folder] Saved to ${savedPath}`);
             }
 
             const stat = fs.statSync(finalOutPath);
@@ -1042,6 +1440,41 @@ export async function startServer(options?: {
               archive.finalize();
             });
 
+            job.progress = 90;
+            emitJobUpdate(jobId, `[verify] Checking ${produced.length} split chapter files...`);
+            const sampleCheck = await verifyOutputArtifact({ filePath: produced[0].path });
+            const emptyCount = produced.filter((p) => p.sizeBytes <= 0).length;
+            job.qualityReport = {
+              ...sampleCheck,
+              expectedChapterCount: splitChapters.length,
+              chapterCount: produced.length,
+              overall: emptyCount > 0 || sampleCheck.decodeErrors > 0 ? 'warn' : 'pass',
+              checks: [
+                {
+                  label: 'Segments Produced',
+                  status: emptyCount === 0 && produced.length === splitChapters.length ? 'pass' : 'warn',
+                  detail: `${produced.length} / ${splitChapters.length} files (${emptyCount} empty)`,
+                },
+                sampleCheck.checks[0],
+              ],
+            };
+
+            if (validatedMasterDir) {
+              const authorFolder =
+                (metadata.tagMapping === 'manual'
+                  ? metadata.albumArtist || metadata.artist || metadata.author
+                  : metadata.author || metadata.albumArtist || metadata.artist) || 'Unknown Author';
+              const bookFolder = metadata.name || metadata.album || sourceTrack.originalName.replace(/\.[^.]+$/, '');
+              const savedFolder = saveSplitFilesToMasterDir(
+                validatedMasterDir,
+                [authorFolder, bookFolder, 'Split Chapters'],
+                produced
+              );
+              job.savedToPath = savedFolder;
+              job.savedFilesCount = produced.length;
+              emitJobUpdate(jobId, `[master-folder] Saved ${produced.length} file(s) to ${savedFolder}`);
+            }
+
             const stat = fs.statSync(zipPath);
             job.status = 'completed';
             job.progress = 100;
@@ -1064,8 +1497,34 @@ export async function startServer(options?: {
               throw new Error('Source audio file missing from workspace.');
             }
 
+            let finalChapters = chapters.map((c) => ({ ...c }));
+            if (chaptersOptions.adjustBySilence) {
+              emitJobUpdate(jobId, '[silence] Scanning source file for silence alignment...');
+              const silences = await detectSilenceIntervals(
+                srcPath,
+                Math.max(0.25, (Number(chaptersOptions.silenceMinLength) || 1750) / 1000)
+              ).catch(() => []);
+              let snapped = 0;
+              for (let i = 1; i < finalChapters.length; i++) {
+                const target = finalChapters[i].startSec;
+                let best: { mid: number; dist: number } | null = null;
+                for (const s of silences) {
+                  const dist = Math.abs(s.mid - target);
+                  if (dist <= 3.0 && (!best || dist < best.dist)) {
+                    best = { mid: s.mid, dist };
+                  }
+                }
+                if (best) {
+                  finalChapters[i].startSec = best.mid;
+                  finalChapters[i - 1].endSec = best.mid;
+                  snapped++;
+                }
+              }
+              emitJobUpdate(jobId, `[silence] Snapped ${snapped} chapter transition(s) to quiet pauses.`);
+            }
+
             const ffmetaPath = resolveSafePath(jobWorkDir, 'ffmetadata.txt');
-            fs.writeFileSync(ffmetaPath, buildFfmetadataContent(metadata, chapters), 'utf8');
+            fs.writeFileSync(ffmetaPath, buildFfmetadataContent(metadata, finalChapters), 'utf8');
 
             const outBase = sanitizeBaseFilename(
               chaptersOptions.outputFile || `${sourceTrack.originalName.replace(/\.[^.]+$/, '')}-chapterized.m4b`,
@@ -1085,7 +1544,7 @@ export async function startServer(options?: {
 
             emitJobUpdate(
               jobId,
-              `[m4b-tool chapters] Writing ${chapters.length} chapter markers into ${finalName} (${isMp4Compatible ? 'lossless remux' : 'AAC container wrap'})`
+              `[m4b-tool chapters] Writing ${finalChapters.length} chapter markers into ${finalName} (${isMp4Compatible ? 'lossless remux' : 'AAC container wrap'})`
             );
 
             const resChap = await runCommand('ffmpeg', args, (line) => {
@@ -1096,6 +1555,31 @@ export async function startServer(options?: {
 
             if (resChap.code !== 0 || !fs.existsSync(finalOutPath)) {
               throw new Error(`Failed to embed chapters: ${resChap.stderr.slice(-500)}`);
+            }
+
+            job.progress = 88;
+            emitJobUpdate(jobId, '[verify] Running FFprobe & stream decode verification...');
+            const qualityReport = await verifyOutputArtifact({
+              filePath: finalOutPath,
+              expectedDurationSec: sourceTrack.durationSec,
+              expectedChapterCount: finalChapters.length,
+              expectedTitle: metadata.name,
+            });
+            job.qualityReport = qualityReport;
+            emitJobUpdate(
+              jobId,
+              `[verify] Status=${qualityReport.overall.toUpperCase()} · chapters=${qualityReport.chapterCount}/${finalChapters.length} · decodeErrors=${qualityReport.decodeErrors}`
+            );
+
+            if (validatedMasterDir) {
+              const savedPath = saveFileToMasterDir(
+                validatedMasterDir,
+                chaptersOptions.outputFile || finalName,
+                finalOutPath,
+                finalName
+              );
+              job.savedToPath = savedPath;
+              emitJobUpdate(jobId, `[master-folder] Saved to ${savedPath}`);
             }
 
             const stat = fs.statSync(finalOutPath);
@@ -1144,7 +1628,10 @@ export async function startServer(options?: {
         outputFileName: job.outputFileName,
         outputMime: job.outputMime,
         outputSizeBytes: job.outputSizeBytes,
+        savedToPath: job.savedToPath,
+        savedFilesCount: job.savedFilesCount,
         splitFiles: job.splitFiles,
+        qualityReport: job.qualityReport,
         error: job.error,
       })}\n\n`
     );

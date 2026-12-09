@@ -1,4 +1,4 @@
-import { FileText, Plus, Trash2, Wand2 } from 'lucide-react';
+import { AudioWaveform, FileText, Plus, Trash2, Wand2 } from 'lucide-react';
 import { useState } from 'react';
 import type { AudioTrack, ChapterItem, ChaptersOptions } from '../types/m4b';
 import {
@@ -13,18 +13,22 @@ interface ChaptersWorkspaceProps {
   tracks: AudioTrack[];
   chapters: ChapterItem[];
   chaptersOptions: ChaptersOptions;
+  isDetectingSilence?: boolean;
   onChangeChapters: (next: ChapterItem[]) => void;
   onChangeChaptersOptions: (patch: Partial<ChaptersOptions>) => void;
   onSyncFromTracks: () => void;
+  onDetectFromSilence: (track: AudioTrack) => void;
 }
 
 export function ChaptersWorkspace({
   tracks,
   chapters,
   chaptersOptions,
+  isDetectingSilence,
   onChangeChapters,
   onChangeChaptersOptions,
   onSyncFromTracks,
+  onDetectFromSilence,
 }: ChaptersWorkspaceProps) {
   const [importOpen, setImportOpen] = useState(false);
   const [importDraft, setImportDraft] = useState('');
@@ -87,6 +91,15 @@ export function ChaptersWorkspace({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => sourceTrack && onDetectFromSilence(sourceTrack)}
+              disabled={!sourceTrack || isDetectingSilence}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 hover:bg-amber-100/80 border border-amber-200/80 rounded-lg transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <AudioWaveform className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{isDetectingSilence ? 'Scanning Silence...' : 'Detect from Silence'}</span>
+            </button>
             <button
               type="button"
               onClick={onSyncFromTracks}

@@ -49,6 +49,7 @@ export interface MergeOptions {
   adjustBySilence: boolean;
   force: boolean;
   verbosity: '' | '-v' | '-vv' | '-vvv';
+  normalizeLoudness?: boolean;
 }
 
 export type TagMappingMode = 'apple' | 'plex' | 'manual';
@@ -101,6 +102,27 @@ export interface CliPreset {
   isBuiltIn?: boolean;
 }
 
+export interface QualityCheckItem {
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface QualityCheckReport {
+  overall: 'pass' | 'warn' | 'fail';
+  durationSec: number;
+  expectedDurationSec?: number;
+  codec: string;
+  bitrateKbps: number;
+  sampleRate: number;
+  channels: number;
+  chapterCount: number;
+  expectedChapterCount?: number;
+  hasCoverStream: boolean;
+  decodeErrors: number;
+  checks: QualityCheckItem[];
+}
+
 export interface JobRecord {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
@@ -110,7 +132,10 @@ export interface JobRecord {
   outputFileName?: string;
   outputMime?: string;
   outputSizeBytes?: number;
+  savedToPath?: string;
+  savedFilesCount?: number;
   splitFiles?: { name: string; sizeBytes: number }[];
+  qualityReport?: QualityCheckReport;
   createdAt: number;
   error?: string;
 }
@@ -120,4 +145,5 @@ export interface ServerCapabilities {
   ffprobeAvailable: boolean;
   nativeM4bToolInstalled: boolean;
   supportedEncoders: string[];
+  defaultMasterOutputDir?: string;
 }

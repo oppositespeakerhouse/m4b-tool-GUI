@@ -5,6 +5,7 @@ directories:
   output: ../release
 files:
   - main.cjs
+  - preload.cjs
   - package.json
 extraResources:
   - from: ../dist
