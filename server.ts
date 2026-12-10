@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import crypto from 'crypto';
 import express, { Request, Response } from 'express';
 import fs from 'fs';
+import http from 'http';
 import multer from 'multer';
 import os from 'os';
 import path from 'path';
@@ -734,6 +735,7 @@ export async function startServer(options?: {
   const listenPort = options?.port !== undefined ? options.port : DEFAULT_PORT;
   const listenHost = options?.host || DEFAULT_HOST;
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: '2mb' }));
 
   const uploadTracks = createMulterForTracks();
@@ -1707,9 +1709,58 @@ export async function startServer(options?: {
 
   // Vite dev middleware or static dist serving
   if (process.env.NODE_ENV !== 'production') {
+    const disableHmr = process.env.DISABLE_HMR === 'true';
+    if (disableHmr) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.type = 'text/css';
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: disableHmr ? false : { server: httpServer },
+        ws: disableHmr ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1725,11 +1776,11 @@ export async function startServer(options?: {
   }
 
   return new Promise((resolve) => {
-    const server = app.listen(listenPort, listenHost, () => {
-      const addr = server.address();
+    httpServer.listen(listenPort, listenHost, () => {
+      const addr = httpServer.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : listenPort;
       console.log(`m4b-tool Studio listening on http://${listenHost}:${actualPort}`);
-      resolve({ server, port: actualPort });
+      resolve({ server: httpServer, port: actualPort });
     });
   });
 }
